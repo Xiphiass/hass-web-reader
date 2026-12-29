@@ -24,10 +24,18 @@ from homeassistant.helpers.selector import (
     TextSelectorType,
 )
 
+from .browser import (
+    BrowserAuthError,
+    BrowserError,
+    BrowserToolsError,
+    async_check_browser,
+)
 from .const import (
     ADDON_NAME,
     CONF_MAX_CONTENT_LENGTH,
     CONF_NUM_RESULTS,
+    CONF_PLAYWRIGHT_API_KEY,
+    CONF_PLAYWRIGHT_URL,
     CONF_REQUEST_TIMEOUT,
     CONF_SEARXNG_URL,
     DEFAULT_MAX_CONTENT_LENGTH,
@@ -71,6 +79,12 @@ def get_schema() -> vol.Schema:
                     min=5, max=60, step=5, mode=NumberSelectorMode.SLIDER
                 )
             ),
+            vol.Optional(CONF_PLAYWRIGHT_URL): TextSelector(
+                TextSelectorConfig(type=TextSelectorType.URL)
+            ),
+            vol.Optional(CONF_PLAYWRIGHT_API_KEY): TextSelector(
+                TextSelectorConfig(type=TextSelectorType.PASSWORD)
+            ),
         }
     )
 
@@ -87,6 +101,9 @@ async def validate_input(
         CONF_NUM_RESULTS: int(user_input[CONF_NUM_RESULTS]),
         CONF_MAX_CONTENT_LENGTH: int(user_input[CONF_MAX_CONTENT_LENGTH]),
         CONF_REQUEST_TIMEOUT: int(user_input[CONF_REQUEST_TIMEOUT]),
+        # Stored even if empty, so clearing them in the options takes effect
+        CONF_PLAYWRIGHT_URL: user_input.get(CONF_PLAYWRIGHT_URL, "").strip(),
+        CONF_PLAYWRIGHT_API_KEY: user_input.get(CONF_PLAYWRIGHT_API_KEY, "").strip(),
     }
 
     url = normalize_base_url(user_input[CONF_SEARXNG_URL])
@@ -106,7 +123,36 @@ async def validate_input(
     except (TimeoutError, aiohttp.ClientError, SearxngError) as err:
         _LOGGER.debug("Cannot connect to SearXNG at %s: %s", url, err)
         return data, {CONF_SEARXNG_URL: "cannot_connect"}
+
+    if data[CONF_PLAYWRIGHT_URL]:
+        return data, await _validate_playwright(hass, data)
     return data, {}
+
+
+async def _validate_playwright(
+    hass: HomeAssistant, data: dict[str, Any]
+) -> dict[str, str]:
+    """Normalize the Playwright MCP URL, test the server and return form errors."""
+    url = normalize_base_url(data[CONF_PLAYWRIGHT_URL])
+    if url is None:
+        return {CONF_PLAYWRIGHT_URL: "invalid_url"}
+    data[CONF_PLAYWRIGHT_URL] = url
+
+    try:
+        await async_check_browser(
+            async_get_clientsession(hass),
+            url,
+            data[CONF_PLAYWRIGHT_API_KEY],
+            data[CONF_REQUEST_TIMEOUT],
+        )
+    except BrowserAuthError:
+        return {CONF_PLAYWRIGHT_API_KEY: "playwright_auth"}
+    except BrowserToolsError:
+        return {CONF_PLAYWRIGHT_URL: "playwright_no_tools"}
+    except (TimeoutError, aiohttp.ClientError, BrowserError) as err:
+        _LOGGER.debug("Cannot connect to Playwright MCP at %s: %s", url, err)
+        return {CONF_PLAYWRIGHT_URL: "playwright_cannot_connect"}
+    return {}
 
 
 class WebReaderConfigFlow(ConfigFlow, domain=DOMAIN):

@@ -14,13 +14,18 @@ from homeassistant.helpers import llm
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util.json import JsonObjectType
 
+from .browser import fetch_with_browser
 from .const import (
+    BROWSER_TIMEOUT,
     CANDIDATE_FACTOR,
     CATEGORIES,
     CONF_MAX_CONTENT_LENGTH,
     CONF_NUM_RESULTS,
+    CONF_PLAYWRIGHT_API_KEY,
+    CONF_PLAYWRIGHT_URL,
     CONF_REQUEST_TIMEOUT,
     CONF_SEARXNG_URL,
+    MIN_CONTENT_LENGTH,
     TIME_RANGES,
 )
 from .searxng import SearxngError, async_search
@@ -252,6 +257,13 @@ class SearchWebTool(llm.Tool):
         return results
 
 
+def _needs_browser(result: dict[str, Any]) -> bool:
+    """Return True if a browser may get more text than the download did."""
+    if "error" in result:
+        return not result.get("permanent")
+    return len(result["content"]) < MIN_CONTENT_LENGTH
+
+
 class OpenUrlTool(llm.Tool):
     """Fetch and extract content from a specific URL."""
 
@@ -292,6 +304,18 @@ class OpenUrlTool(llm.Tool):
         result = await fetch_page_content(
             hass, self.fetch_session, url, max_content_length + 1, timeout
         )
+        if self.config.get(CONF_PLAYWRIGHT_URL) and _needs_browser(result):
+            rendered = await fetch_with_browser(
+                hass,
+                async_get_clientsession(hass),
+                self.config[CONF_PLAYWRIGHT_URL],
+                self.config.get(CONF_PLAYWRIGHT_API_KEY),
+                url,
+                max_content_length + 1,
+                BROWSER_TIMEOUT,
+            )
+            if len(rendered.get("content", "")) > len(result.get("content", "")):
+                result = rendered
         if "error" in result:
             return {"url": url, "error": result["error"]}
 

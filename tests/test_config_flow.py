@@ -1,5 +1,7 @@
 """Tests for the config flow and setup."""
 
+from unittest.mock import AsyncMock, patch
+
 import pytest
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigEntryState
@@ -11,8 +13,16 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import (
     AiohttpClientMocker,
 )
 
+from custom_components.web_reader import config_flow
+from custom_components.web_reader.browser import (
+    BrowserAuthError,
+    BrowserError,
+    BrowserToolsError,
+)
 from custom_components.web_reader.const import (
     CONF_NUM_RESULTS,
+    CONF_PLAYWRIGHT_API_KEY,
+    CONF_PLAYWRIGHT_URL,
     CONF_SEARXNG_URL,
     DOMAIN,
 )
@@ -68,6 +78,49 @@ async def test_user_flow_errors(
     )
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {CONF_SEARXNG_URL: error}
+
+
+@pytest.mark.parametrize(
+    ("raised", "errors"),
+    [
+        (None, None),
+        (BrowserAuthError(), {CONF_PLAYWRIGHT_API_KEY: "playwright_auth"}),
+        (BrowserToolsError(), {CONF_PLAYWRIGHT_URL: "playwright_no_tools"}),
+        (BrowserError(), {CONF_PLAYWRIGHT_URL: "playwright_cannot_connect"}),
+        (TimeoutError(), {CONF_PLAYWRIGHT_URL: "playwright_cannot_connect"}),
+    ],
+)
+async def test_options_playwright(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    raised: Exception | None,
+    errors: dict | None,
+) -> None:
+    """Test the Playwright server is checked, and can be removed again."""
+    aioclient_mock.get(f"{SEARXNG_URL}/search", json={"results": []})
+    data = {**CONFIG, CONF_PLAYWRIGHT_URL: "http://old.local/mcp"}
+    entry = MockConfigEntry(domain=DOMAIN, data=data)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+
+    options = hass.config_entries.options
+    user_input = {**CONFIG, CONF_PLAYWRIGHT_URL: "http://new.local/mcp/"}
+    result = await options.async_init(entry.entry_id)
+    with patch.object(
+        config_flow, "async_check_browser", AsyncMock(side_effect=raised)
+    ):
+        result = await options.async_configure(result["flow_id"], user_input)
+    if errors:
+        assert result["errors"] == errors
+        return
+    assert entry.options[CONF_PLAYWRIGHT_URL] == "http://new.local/mcp"
+
+    del user_input[CONF_PLAYWRIGHT_URL]
+    result = await options.async_init(entry.entry_id)
+    await options.async_configure(result["flow_id"], user_input)
+    await hass.async_block_till_done()
+    api = next(api for api in llm.async_get_apis(hass) if api.id == DOMAIN)
+    assert api.config[CONF_PLAYWRIGHT_URL] == ""
 
 
 async def test_single_instance(hass: HomeAssistant) -> None:

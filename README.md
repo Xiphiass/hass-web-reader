@@ -28,7 +28,7 @@ This two-step approach (search + fetch content) gives the LLM significantly more
 | Tool | Description |
 |------|-------------|
 | `search_web` | Performs a SearXNG search and fetches full page content from each result. The LLM can optionally restrict results by `time_range` (day, week, month, year) and `category` (general, news, science, it) |
-| `open_url` | Fetches and extracts text content from a specific public URL |
+| `open_url` | Fetches and extracts text content from a specific public URL. Can use a real browser for pages that need JavaScript, see [Pages that need JavaScript](#pages-that-need-javascript) |
 
 ## Requirements
 
@@ -77,6 +77,7 @@ Or add it by hand:
    - **Number of search results**: How many result pages to fetch (default: 5)
    - **Max content length**: Maximum total characters of extracted content per tool call (default: 8000)
    - **Time limit**: Overall time limit in seconds for one search, including fetching all pages (default: 10)
+   - **Playwright MCP URL** and **API key** (optional): see [Pages that need JavaScript](#pages-that-need-javascript)
 
 ## Conversation Agent Setup
 
@@ -96,6 +97,19 @@ The LLM will now have access to `search_web` and `open_url` tools.
 | Number of results | 5 | Number of search result pages to fetch and extract content from |
 | Max content length | 8000 | Total character budget for all page content in one tool call |
 | Time limit | 10 | Overall time limit in seconds for `search_web` (search plus page fetches); also the timeout for `open_url`. Pages still loading at the deadline are returned as snippets |
+| Playwright MCP URL | — | Optional. Streamable HTTP address of a Playwright MCP server that `open_url` uses for pages that need JavaScript |
+| Playwright MCP API key | — | Optional. Sent to that server as `Authorization: Bearer` |
+
+### Pages that need JavaScript
+
+Web Reader downloads pages without running their JavaScript, so some pages come back almost empty. With a [Playwright MCP](https://github.com/microsoft/playwright-mcp) server, `open_url` opens such a page in a real browser:
+
+1. `open_url` first downloads the page as usual.
+2. If that fails or returns less than 500 characters, the browser opens the page, waits until its text stops changing and returns the text.
+
+This adds a few seconds, at most 25. `search_web` never uses the browser, so searches stay fast; the LLM can read a result again with `open_url`.
+
+The server has to be reachable over streamable HTTP, e.g. `http://192.168.1.100:8931/mcp` for Playwright MCP itself, or `https://litellm.example.com/playwright/mcp` with an API key behind LiteLLM. Pages behind a login, cookie wall or CAPTCHA may still not be readable.
 
 ### Content Length and Context Size
 
@@ -121,6 +135,8 @@ The budget is shared between results: short pages only use what they need and th
 `open_url` takes a URL chosen by the LLM, and that choice can be influenced by web content. To prevent it from being used to reach devices on your network, page fetches **only go to public internet addresses**. Requests to private, loopback, link-local (including cloud metadata at `169.254.169.254`) and other reserved addresses are refused. This is checked after DNS resolution and on every redirect, so hostnames that resolve to local addresses and redirects to local addresses are blocked too.
 
 Your SearXNG server itself may be on your local network; only the search request goes there.
+
+**The browser is not covered by this.** URLs with a private address are refused before they reach the Playwright MCP server, but a public page opened there can redirect to, or load content from, any address that server can reach. If that matters to you, restrict the network access of the Playwright server.
 
 ### Prompt injection
 

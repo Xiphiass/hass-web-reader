@@ -185,7 +185,7 @@ async def _download(
     """
     for _ in range(MAX_REDIRECTS + 1):
         if error := validate_url(url):
-            return {"error": error}
+            return {"error": error, "permanent": True}
 
         async with session.get(
             url,
@@ -204,11 +204,17 @@ async def _download(
                 continue
 
             if resp.status != 200:
-                return {"error": f"HTTP {resp.status}"}
+                error = {"error": f"HTTP {resp.status}"}
+                return (
+                    {**error, "permanent": True} if resp.status in (404, 410) else error
+                )
 
             content_type = resp.headers.get("Content-Type", "").lower()
             if not content_type.startswith(HTML_CONTENT_TYPES):
-                return {"error": f"Non-HTML content type: {content_type or 'unknown'}"}
+                return {
+                    "error": f"Non-HTML content type: {content_type or 'unknown'}",
+                    "permanent": True,
+                }
 
             if (resp.content_length or 0) > MAX_DOWNLOAD_BYTES:
                 # Still read the start; it usually holds the content
@@ -235,7 +241,8 @@ async def fetch_page_content(
 ) -> dict[str, Any]:
     """Fetch a URL and return extracted text content.
 
-    Returns {"url", "content"} on success or {"url", "error"} on failure.
+    Returns {"url", "content"} on success or {"url", "error"} on failure, with
+    "permanent" set if a browser could or may not read the page either.
     """
     try:
         result = await _download(session, url, aiohttp.ClientTimeout(total=timeout))
@@ -247,6 +254,7 @@ async def fetch_page_content(
             return {
                 "url": url,
                 "error": "Access to private or local network addresses is not allowed",
+                "permanent": True,
             }
         _LOGGER.debug("Error fetching %s: %s", url, err)
         return {"url": url, "error": f"Failed to fetch: {err!s}"}
